@@ -122,6 +122,8 @@ class PhoneSkillPreparedSelectorTest {
             PlanCondition.Gone(contaminated), PlanCondition.TextEquals(contaminated, "Done")))))
         assertEquals(PhoneSkillScriptCompiler.Result.Rejected(PhoneSkillScriptCompiler.Reason.EMPTY_SELECTOR),
             compile(contaminated, expect))
+        assertEquals(PhoneSkillScriptCompiler.Result.Rejected(PhoneSkillScriptCompiler.Reason.PRIVATE_LITERAL),
+            compile(PlanSelector.Literal(viewId = "example:id/public", role = "button"), expect))
     }
 
     @Test fun anEmptySelectorOrScopeRejectsWithoutDroppingTheScope() {
