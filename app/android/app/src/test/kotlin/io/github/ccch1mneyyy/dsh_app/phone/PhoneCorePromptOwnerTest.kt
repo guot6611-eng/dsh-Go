@@ -5,7 +5,9 @@ import io.github.ccch1mneyyy.dsh_app.phone.skills.PhoneSkillRoute
 import io.github.ccch1mneyyy.dsh_app.phone.skills.PhoneSkillOutcomes
 import io.github.ccch1mneyyy.dsh_app.phone.skills.PhoneSkillDrafts
 import io.github.ccch1mneyyy.dsh_app.phone.skills.PhoneSkillNavigationWitness
+import io.github.ccch1mneyyy.dsh_app.phone.a11y.FormattedScreen
 import io.github.ccch1mneyyy.dsh_app.phone.runtime.RuntimeDispatch
+import io.github.ccch1mneyyy.dsh_app.phone.runtime.RuntimeFrame
 import io.github.ccch1mneyyy.dsh_app.phone.runtime.RuntimeWait
 import io.github.ccch1mneyyy.dsh_app.runtime.PhoneSkillBundleReader
 import java.time.ZoneId
@@ -52,6 +54,7 @@ class PhoneCorePromptOwnerTest {
     private val main = Driver(PhoneScreen.MAIN)
     private val background = Driver(PhoneScreen.BACKGROUND)
     private var boundMain: PhoneDriver? = null
+    private var beforeLogClock: () -> Unit = {}
     private val core = PhoneCore(object : PhoneEnv {
         override fun enabled() = true
         override fun policies() = policyRead?.invoke() ?: policies
@@ -107,7 +110,7 @@ class PhoneCorePromptOwnerTest {
             override fun clipboardSet(text: String) = error("unexpected clipboard")
             override fun clipboardGet() = error("unexpected clipboard")
         }
-    }, tasks, ActionLog())
+    }, tasks, ActionLog(clock = { beforeLogClock(); System.currentTimeMillis() }))
 
     private class Driver(override val screen: PhoneScreen) : PhoneDriver {
         var replayPlan: SkillReplayPlan? = null
@@ -159,6 +162,7 @@ class PhoneCorePromptOwnerTest {
         var observedText = "Example"
         var observedPackage: String? = "example.app"
         var observedImage: ByteArray? = null
+        var retainedFrame: RuntimeFrame? = null
         var collects = 0
         var simulateCollectScroll = false
         var collectScrollInputs = 0
@@ -183,6 +187,7 @@ class PhoneCorePromptOwnerTest {
             return ScreenSnapshot("${screen.prefix}1", observedText, "Example", observedPackage, image = observedImage,
                 focus = if (focusEnabled) FocusObservation(1).also { focusToken = it } else null)
         }
+        override fun runtimeFrame(screenId: String): RuntimeFrame? = retainedFrame?.takeIf { it.snapshot.id == screenId }
         override fun collect(screenId: String, listElementId: Int, maxPages: Int, until: String?): CollectResult {
             collects++
             collecting()
@@ -816,13 +821,99 @@ class PhoneCorePromptOwnerTest {
         boundMain = PhoneTaskObservations(tasks).bind(main, owner)
         main.observedText = "OLD_PRIVATE_SCREEN [1] Continue"
         main.observedImage = byteArrayOf(1, 2, 3)
-        boundMain!!.observe(detail = false, image = true)
+        val snapshot = ScreenSnapshot("s1", main.observedText, "Example", "example.app", image = main.observedImage)
+        main.retainedFrame = RuntimeFrame(snapshot,
+            FormattedScreen(snapshot.text, emptyList(), 1, false, emptySet(), 0), emptyList(), complete = true)
+        val earlier = core.call(PhoneToolCatalog.SCREEN, mapOf("image" to true))
+        assertFalse(earlier.text, earlier.isError)
+        assertTrue(earlier.text.contains("OLD_PRIVATE_SCREEN"))
+        assertArrayEquals(main.observedImage, earlier.image)
+        // Read the real Core cache only; the preceding screen call must have published it.
+        val lookup = PhoneCore::class.java.getDeclaredMethod("cachedFrame", PhoneTasks.Owner::class.java, String::class.java)
+        lookup.isAccessible = true
+        val cached = checkNotNull(lookup.invoke(core, owner, "s1") as? RuntimeFrame)
+        assertEquals("s1", cached.snapshot.id)
+        assertEquals(main.observedText, cached.snapshot.text)
+        assertArrayEquals(main.observedImage, cached.snapshot.image)
+        assertEquals(1, main.reads)
         main.reads = 0
         main.awaiting = { tasks.stop("stop during settle"); null }
         val result = openApp()
         assertStoppedSystemReceipt(result)
         assertFalse(result.text.contains("OLD_PRIVATE_SCREEN"))
         assertFalse(result.text.contains("[1]"))
+    }
+
+    @Test fun completedOpenDropsReturnedScreenWhenOwnerRetiresAtOutput() {
+        val owner = (tasks.begin() as PhoneTasks.Begin.Go).owner
+        boundMain = PhoneTaskObservations(tasks).bind(main, owner)
+        main.observedText = "LATE_PRIVATE_SCREEN [1] Continue"
+        // Consumer fixture: ordinary MAIN open does not request an image.
+        main.observedImage = byteArrayOf(4, 5, 6)
+        main.focusEnabled = true
+        val caller = Thread.currentThread()
+        var observer: Thread? = null
+        main.observing = { observer = Thread.currentThread() }
+        var outputChecks = 0
+        var replacement: PhoneTasks.Owner? = null
+        beforeLogClock = {
+            if (Thread.currentThread() === caller) {
+                beforeLogClock = {}
+                outputChecks++
+                assertNotSame(caller, checkNotNull(observer))
+                assertEquals(1, launches)
+                assertEquals(1, main.awaitCalls)
+                assertEquals(1, main.reads)
+                tasks.endTask()
+                replacement = (tasks.begin() as PhoneTasks.Begin.Go).owner
+                tasks.setApp("successor")
+            }
+        }
+
+        val result = openApp()
+
+        assertEquals(1, outputChecks)
+        assertFalse(result.text, result.isError)
+        assertEquals("launched", result.text)
+        assertNull(result.image)
+        assertNull(result.imageMime)
+        assertNull(result.openedPackage)
+        assertNull(result.focusObservation)
+        assertEquals(io.github.ccch1mneyyy.dsh_app.phone.runtime.PlanOutcome.DONE, checkNotNull(result.nativePlanResult).outcome)
+        assertEquals("ok", core.log.last()!!.decision)
+        assertEquals("Example", core.log.last()!!.app)
+        assertFalse(core.log.last()!!.summary.contains("已尝试"))
+        assertEquals(1, launches)
+        assertEquals(1, main.awaitCalls)
+        assertEquals(1, main.reads)
+        assertFalse(tasks.isCurrent(owner))
+        assertTrue(tasks.isCurrent(checkNotNull(replacement)))
+        assertEquals("successor", tasks.snapshot().app)
+        assertFalse(tasks.isStopped())
+    }
+
+    @Test fun completedOpenKeepsReturnedScreenWhileOwnerIsCurrent() {
+        val owner = (tasks.begin() as PhoneTasks.Begin.Go).owner
+        boundMain = PhoneTaskObservations(tasks).bind(main, owner)
+        main.observedText = "CURRENT_SCREEN [1] Continue"
+        main.observedImage = byteArrayOf(4, 5, 6)
+        main.focusEnabled = true
+
+        val result = openApp()
+
+        assertFalse(result.text, result.isError)
+        assertTrue(result.text.startsWith("launched"))
+        assertTrue(result.text.contains(main.observedText))
+        assertArrayEquals(main.observedImage, result.image)
+        assertEquals("example.app", result.openedPackage)
+        assertNotNull(main.focusToken)
+        assertSame(main.focusToken, result.focusObservation)
+        assertEquals(io.github.ccch1mneyyy.dsh_app.phone.runtime.PlanOutcome.DONE, checkNotNull(result.nativePlanResult).outcome)
+        assertEquals("ok", core.log.last()!!.decision)
+        assertEquals(1, launches)
+        assertEquals(1, main.awaitCalls)
+        assertEquals(1, main.reads)
+        assertTrue(tasks.isCurrent(owner))
     }
 
     private fun assertStoppedSystemReceipt(result: ToolOutput) {

@@ -417,23 +417,24 @@ class PhoneCore(
     private fun output(name: String, owner: PhoneTasks.Owner?, out: Out): ToolOutput {
         out.summary?.let { log.add(name, out.app, it, out.decision ?: if (out.error) "error" else "ok") }
         var interjections = emptyList<String>()
-        if (owner != null) tasks.runIfCurrent(owner) {
+        val owned = owner != null && tasks.runIfCurrent(owner) {
             if (out.decision == "denied" || out.decision == "refused:no-gate") skillTrace.confirmationUnresolved(owner)
             noteRefusal(name, out.decision, owner)
             interjections = tasks.drainInterjections()
         }
+        val visible = if (owner != null && !owned) out.copy(screen = null, openedPackage = null) else out
         val text = if (name == PhoneToolCatalog.RUN && out.planResult != null) modelPlanText(out.planResult, interjections) else buildString {
             // l10n:keep agent tool result
             for (line in interjections) append("用户插话：「").append(line).append("」\n\n")
             append(out.text)
-            out.screen?.let { if (out.text.isNotEmpty()) append("\n\n"); append(it.text) }
+            visible.screen?.let { if (out.text.isNotEmpty()) append("\n\n"); append(it.text) }
         }
-        val image = out.screen?.image
-        return ToolOutput(text, out.error, image, if (image != null) out.screen.imageMime else null).also {
+        val image = visible.screen?.image
+        return ToolOutput(text, out.error, image, if (image != null) visible.screen.imageMime else null).also {
             it.nativePlanResult = out.planResult
             it.nativeInterjections = interjections
-            if (name == PhoneToolCatalog.OPEN) it.openedPackage = out.openedPackage
-            if (!out.error && owner != null && current(owner)) it.focusObservation = out.screen?.focus
+            if (name == PhoneToolCatalog.OPEN) it.openedPackage = visible.openedPackage
+            if (!out.error && owner != null && current(owner)) it.focusObservation = visible.screen?.focus
         }
     }
 
