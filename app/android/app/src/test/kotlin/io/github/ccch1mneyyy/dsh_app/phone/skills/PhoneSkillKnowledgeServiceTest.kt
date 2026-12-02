@@ -444,7 +444,8 @@ class PhoneSkillKnowledgeServiceTest {
     }
 
     private fun seedKnowledge(store: PhoneSkillStore, pkg: String = app) {
-        val group = checkNotNull(PhoneSkillPageKnowledge.project("main", conjunction.toJson()))
+        val group = checkNotNull(PhoneSkillPageKnowledge.project("main",
+            mapOf("all" to listOf(mapOf("exists" to first.toJson()), mapOf("exists" to second.toJson())))))
         store.rememberKnowledge(mapOf(pkg to listOf(group)), mapOf(pkg to listOf("Skip")))
     }
 

@@ -852,8 +852,8 @@ class PhoneLocalDismissTest {
     }
 
     @Test fun aStableViewIdWithChangedRoleDoesNotProveTheControlClosed() {
-        stableControlAfterClick(button("Skip", viewId = "sample.app:id/skip").copy(
-            className = "android.widget.EditText", editable = true))
+        stableControlAfterClick(UiNode(ref = 10, className = "android.widget.EditText", text = "Skip",
+            clickable = true, editable = true, viewId = "sample.app:id/skip", bounds = Box(0, 10, 300, 50)))
     }
 
     private fun stableControlAfterClick(remaining: UiNode) {
