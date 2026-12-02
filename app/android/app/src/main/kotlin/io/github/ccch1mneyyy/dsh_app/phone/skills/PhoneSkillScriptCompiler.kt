@@ -255,7 +255,7 @@ internal object PhoneSkillScriptCompiler {
         steps = immutable(result.steps.take(PhoneTaskTrace.MAX_STEPS).map { step -> step.copy(
             action = step.action.takeIf { it in ACTIONS } ?: "unknown", resolved = null,
             textParameter = if (plan.steps.getOrNull(step.step - 1)?.action is PlanAction.Type) "input_${step.step}" else null,
-            output = null, packageAfter = PhoneTaskTrace.safePackage(step.packageAfter), satisfiedExpect = null, inputLabel = null,
+            output = null, packageAfter = PhoneTaskTrace.safePackage(step.packageAfter), satisfiedExpect = null, inputLabel = null, localActions = emptyList(),
         ) }))
 
     private fun literal(selector: PlanSelector): Map<String, Any?> {

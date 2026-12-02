@@ -149,7 +149,8 @@ internal object PhoneDeviceBenchmarks {
         val worker = SerialWorker("phone-benchmark", { clock.now }, { it.await(); true })
         val core = PhoneCore(object : PhoneEnv {
             override fun enabled() = true
-            override fun policies() = PhonePolicies()
+            // Keep the fixed single-action scripts as the historical control without automatic dismissal.
+            override fun policies() = PhonePolicies(autoDismissEnabled = false)
             override fun isLocked() = false
             override fun gate() = gate
             override fun driver(screen: PhoneScreen) = driver.takeIf { screen == scenario.screen }

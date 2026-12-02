@@ -32,6 +32,8 @@ data class RuntimeWait(
     val onBeforeDispatch: ((RuntimeFrame?) -> Unit)? = null,
     /** Local plans stop on explicit protected-window or secret-field evidence already captured. */
     val stopOnSensitive: Boolean = false,
+    /** Detection only: return the retained observation to the host before any local action. */
+    val onLocalAction: ((RuntimeFrame) -> Boolean)? = null,
 ) {
     internal fun shouldStopForSensitive(hidden: Boolean, hasSecretFields: () -> Boolean): Boolean =
         stopOnSensitive && (hidden || hasSecretFields())
@@ -57,6 +59,8 @@ data class RuntimeDispatch(
     /** Target facts from the action receipt, independent of a requested selector or postcondition. */
     val targetSensitive: Boolean? = null,
     val inputLabel: String? = null,
+    val yieldedForLocalAction: Boolean = false,
+    internal val localActions: List<LocalActionResult> = emptyList(),
 )
 
 /** Platform failures return an explicit dispatch; interruption may throw and stops the plan. */

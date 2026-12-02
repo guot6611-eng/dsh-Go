@@ -109,17 +109,21 @@ class BackgroundDisplay internal constructor(
     override fun awaitRuntime(wait: RuntimeWait): RuntimeDispatch {
         fun await(): RuntimeDispatch {
             val scope = checkNotNull(runtimeWaits.current())
+            val before = scope.waitMs
             if (scope.request.condition == null) {
                 val snapshot = observeFrame(true, false, false)
-                return RuntimeDispatch(frame = runtimeFrame(snapshot.id))
+                // Reuse this wait's existing observation; cleanup alone must not start polling.
+                runtimePostRead(lastRuntimeResponse)
+                return RuntimeDispatch(frame = runtimeFrame(snapshot.id), waitMs = scope.waitMs - before,
+                    waitedFor = scope.waitedFor, yieldedForLocalAction = scope.yieldedForLocalAction)
             }
-            val before = scope.waitMs
             val response = runtimePostRead(lastRuntimeResponse)
             val snapshot = if (response == null) lastRuntime?.snapshot
                 else if (response === lastRuntimeResponse) lastRuntime?.snapshot
                 else publishRuntimeResponse(response)
             return RuntimeDispatch(frame = snapshot?.let { runtimeFrame(it.id) }, waitMs = scope.waitMs - before,
-                waitedFor = scope.waitedFor, candidates = scope.candidates)
+                waitedFor = scope.waitedFor, candidates = scope.candidates,
+                yieldedForLocalAction = scope.yieldedForLocalAction)
         }
         return if (runtimeWaits.current() == null) runtimeWaits.within(wait, ::await).value else await()
     }
@@ -853,6 +857,10 @@ class BackgroundDisplay internal constructor(
 
     private fun runtimeCondition() = collecting.get() != true && runtimeWaits.current()?.request?.condition != null
 
+    private fun runtimeWaiting() = collecting.get() != true && runtimeWaits.current()?.request?.let {
+        it.condition != null || it.onLocalAction != null
+    } == true
+
     private fun readRuntimeResponse(invalidateOnFailure: Boolean = true): Bundle {
         val caller = Thread.currentThread()
         val requestScope = runtimeWaits.current()?.request
@@ -885,14 +893,25 @@ class BackgroundDisplay internal constructor(
 
     /** Private reads never advance b<n>, target state, coordinates or the task's observation ledger. */
     private fun runtimePostRead(initial: Bundle?): Bundle? {
-        if (!runtimeCondition()) return initial
+        if (!runtimeWaiting()) return initial
         val scope = checkNotNull(runtimeWaits.current())
+        var lastReply: Bundle? = null
+        var lastFrame: RuntimeFrame? = null
+        fun frame(reply: Bundle): RuntimeFrame {
+            if (reply !== lastReply) {
+                lastReply = reply
+                lastFrame = privateRuntimeFrame(reply)
+            }
+            return checkNotNull(lastFrame)
+        }
         fun allowed() = mayUse() && !resourceIo.previewClosed() && scope.request.remainingMs() > 0 &&
             !Thread.currentThread().isInterrupted
         val waited = BackgroundRuntime.poll(initial, scope.limit(3_000), scope.request.remainingMs,
             SystemClock::uptimeMillis, Thread::sleep, { !allowed() }, read = { readRuntimeResponse() },
-            condition = { reply -> checkNotNull(scope.request.condition)(privateRuntimeFrame(reply)) })
+            condition = scope.request.condition?.let { check -> { reply -> check(frame(reply)) } },
+            yieldForLocalAction = scope.request.onLocalAction?.let { detect -> { reply -> detect(frame(reply)) } })
         scope.record(waited.waitMs, waited.waitedFor, waited.candidates)
+        if (waited.yieldedForLocalAction) scope.recordLocalActionYield()
         return waited.value
     }
 

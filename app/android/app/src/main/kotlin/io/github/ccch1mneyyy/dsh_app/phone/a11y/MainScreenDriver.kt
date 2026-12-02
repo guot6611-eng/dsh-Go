@@ -227,7 +227,8 @@ internal class MainScreenDriver(private val service: PhoneA11yService, private v
                 RuntimeDispatch(frame = frame, waitMs = scope.waitMs - beforeWait,
                     waitedFor = scope.waitedFor, candidates = scope.candidates,
                     waitEventCount = (scope.waitEventCount ?: 0) - beforeEvents,
-                    treeNodeVisits = (scope.treeNodeVisits ?: 0) - beforeNodes)
+                    treeNodeVisits = (scope.treeNodeVisits ?: 0) - beforeNodes,
+                    yieldedForLocalAction = scope.yieldedForLocalAction)
             } finally { cap.recycle() }
         }
         // A surrounding action supplies the real step condition and total budget.
@@ -1433,12 +1434,16 @@ internal class MainScreenDriver(private val service: PhoneA11yService, private v
         var baseline = previous
         var firstRead = true
         var condition: ConditionCheck? = null
+        var privateFrame: RuntimeFrame? = null
         val scope = runtimeWaits.current()
         val limit = scope?.limit(timeoutMs) ?: timeoutMs
         val extra = if (scope == null) unfinishedMs else if (scope.request.timeoutMs != null) 0L
             else minOf(unfinishedMs, (scope.request.remainingMs() - limit).coerceAtLeast(0))
         val end = clock.nowMs() + limit + extra
         val expected = scope?.request?.condition?.takeIf { runtimeCondition }
+        val localAction = scope?.request?.onLocalAction?.takeIf { runtimeCondition }
+        fun frame(observed: ScreenObservation): RuntimeFrame =
+            privateFrame ?: runtimeCapture(cap!!, observed).also { privateFrame = it }
         val waitStartedAtEvent = clock.count
         try {
             val waited = RuntimeWaiter(clock).await(
@@ -1450,6 +1455,7 @@ internal class MainScreenDriver(private val service: PhoneA11yService, private v
                     val next = capture(readBudget, typed)
                     cap?.recycle()
                     cap = next
+                    privateFrame = null
                     observation(next).also { current ->
                         if (firstRead && baselineOnFirstRead) baseline = current
                         firstRead = false
@@ -1461,12 +1467,14 @@ internal class MainScreenDriver(private val service: PhoneA11yService, private v
                 changed = { progressed },
                 expect = if (expect == null && expected == null) null else { observed: ScreenObservation ->
                     if (expect?.invoke(cap!!) == false) false else if (expected == null) true else {
-                        condition = expected(runtimeCapture(cap!!, observed))
+                        condition = expected(frame(observed))
                         condition != ConditionCheck.Pending
                     }
                 }, unfinishedMs = extra, fixedFallback = fixedFallback,
+                yieldForLocalAction = localAction?.let { detect -> { observed -> detect(frame(observed)) } },
             )
             scope?.record(waited.waitMs, waited.waitedFor, (condition as? ConditionCheck.Ambiguous)?.candidates.orEmpty())
+            if (waited.yieldedForLocalAction) scope?.recordLocalActionYield()
             return cap!!
         } catch (e: Throwable) {
             cap?.recycle()

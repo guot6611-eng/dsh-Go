@@ -40,7 +40,7 @@ internal object BackgroundRuntime {
             val fields = listOf(e.role, e.label, e.viewId.orEmpty(), e.bounds.toString(), e.region.name,
                 e.indent.toString(), e.states.joinToString("\u0001"), e.isPassword.toString(),
                 e.isSecretField.toString(), e.isEditable.toString(), e.isScrollable.toString(),
-                fact.clickable.toString(), fact.longClickable.toString(), fact.focused.toString())
+                fact.clickable.toString(), fact.longClickable.toString(), fact.focused.toString(), e.sensitive.toString())
             val key = fields.joinToString("|") { "${it.length}:$it" }
             ScreenElement(e.id, 0, e.packageName, e.id - 1,
                 when { e.isEditable -> ElementKind.INPUT; e.isScrollable -> ElementKind.LIST; else -> ElementKind.ITEM },
@@ -48,7 +48,8 @@ internal object BackgroundRuntime {
                 fact.clickable, fact.longClickable, e.isEditable, e.isPassword, e.isSecretField,
                 checkable = false, scroll = 0, horizontal = false, viewId = e.viewId, sensitiveWord = null,
                 listId = parent, parentId = null, fingerprint = key, key = key,
-                description = null, value = null, focused = e.isEditable && fact.focused)
+                description = null, value = null, focused = e.isEditable && fact.focused,
+                nativeSensitive = e.sensitive, enabled = "不可用" !in e.states) // l10n:keep native state matcher
         }
         // The wire selects one application window. Zero groups that window locally; it is not a native window id.
         val formatted = FormattedScreen(snapshot.text, elements, elements.count { it.label.isNotEmpty() },
@@ -60,12 +61,14 @@ internal object BackgroundRuntime {
     }
 
     data class Poll<T>(val value: T?, val waitMs: Long, val waitedFor: WaitedFor,
-                       val candidates: List<PlanCandidate> = emptyList())
+                       val candidates: List<PlanCandidate> = emptyList(),
+                       val yieldedForLocalAction: Boolean = false)
 
-    /** No event source exists on this wire. Check the postread first, then sample at most every 250 ms. */
+    /** Without a condition, inspect only the existing postread; otherwise sample at most every 250 ms. */
     fun <T> poll(initial: T?, timeoutMs: Long, remainingMs: () -> Long, nowMs: () -> Long,
                  sleep: (Long) -> Unit, cancelled: () -> Boolean, read: () -> T,
-                 condition: (T) -> ConditionCheck): Poll<T> {
+                 condition: ((T) -> ConditionCheck)? = null,
+                 yieldForLocalAction: ((T) -> Boolean)? = null): Poll<T> {
         val started = nowMs()
         fun elapsed() = (nowMs() - started).coerceAtLeast(0)
         fun active() { if (cancelled() || remainingMs() <= 0) throw InterruptedException() }
@@ -73,12 +76,18 @@ internal object BackgroundRuntime {
         var initialCheck = true
         while (true) {
             active()
-            if (value != null && (initialCheck || elapsed() <= timeoutMs)) when (val result = condition(value)) {
+            if (value != null && condition != null && (initialCheck || elapsed() <= timeoutMs)) when (val result = condition(value)) {
                 ConditionCheck.Met -> return Poll(value, elapsed(), WaitedFor.EXPECT)
                 is ConditionCheck.Ambiguous -> return Poll(value, elapsed(), WaitedFor.EXPECT, result.candidates)
                 ConditionCheck.Pending -> Unit
             }
             initialCheck = false
+            active()
+            if (value != null && elapsed() < timeoutMs && yieldForLocalAction?.invoke(value) == true) {
+                active()
+                if (elapsed() < timeoutMs) return Poll(value, elapsed(), WaitedFor.NONE, yieldedForLocalAction = true)
+            }
+            if (condition == null) return Poll(value, elapsed(), WaitedFor.NONE)
             val left = minOf((timeoutMs - elapsed()).coerceAtLeast(0), remainingMs())
             if (left <= 0) return Poll(value, elapsed(), WaitedFor.TIMEOUT)
             if (value != null) sleep(minOf(250L, left))
