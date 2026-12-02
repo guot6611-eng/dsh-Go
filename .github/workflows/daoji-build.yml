@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   apk:
@@ -94,6 +94,8 @@ jobs:
 
       - name: Upload to release
         uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.DAOJI_PAT }}
         with:
           tag_name: daoji-bloodline-v1
           files: app/build/app/outputs/flutter-apk/app-arm64-release.apk
