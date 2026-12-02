@@ -91,3 +91,9 @@ jobs:
           name: dsh-go-daoji-arm64
           path: app/build/app/outputs/flutter-apk/*.apk
           if-no-files-found: error
+
+      - name: Upload to release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: daoji-bloodline-v1
+          files: app/build/app/outputs/flutter-apk/app-arm64-release.apk
