@@ -845,7 +845,7 @@ class PhoneLocalDismissTest {
             assertTrue(out.nativePlanResult!!.steps.single().output.orEmpty().contains("row two"))
             assertEquals("denied", f.log.last()?.decision)
         }
-
+    }
 
     @Test fun aStableViewIdWithChangedLabelDoesNotProveTheControlClosed() {
         stableControlAfterClick(button("Skipping…", viewId = "sample.app:id/skip"))
