@@ -916,6 +916,11 @@ class PhoneCore(
                     val after = dispatched.frame
                     val closed = if (dispatched.outcome != PlanOutcome.DONE || after == null) null
                         else if (after.formatted.elements.any { sameLocalControl(it, target) }) false
+                        // Without a stable id, a changed label/role at the old position can still
+                        // be the same control. That is not evidence that this close succeeded.
+                        else if (target.viewId.isNullOrBlank() && (target.bounds.isEmpty ||
+                            after.formatted.elements.any { it.packageName == target.packageName &&
+                                !it.bounds.intersect(target.bounds).isEmpty })) null
                         else if (after.complete && after.formatted.hidden == 0 &&
                             after.snapshot.packageName == frame.snapshot.packageName) true else null
                     if (closed == true) {
@@ -931,6 +936,9 @@ class PhoneCore(
                     localCheckpoint(actions)
                     log.add("local-dismiss", observed.value.app, localActionSummary(listOf(actions.last())),
                         observed.value.decision ?: dispatched.outcome.wire)
+                    if (call.name == PhoneToolCatalog.RUN && HandoffCause.ofDecision(observed.value.decision) != null) {
+                        tasks.runIfCurrent(owner) { noteRefusal(PhoneToolCatalog.TAP, observed.value.decision, owner) }
+                    }
                     allowMore = closed == true
                     accept(dispatched)
                 }

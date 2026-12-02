@@ -48,10 +48,12 @@ class PhoneLocalDismissTest {
     private inner class Fixture(private val screen: PhoneScreen = PhoneScreen.MAIN) : AutoCloseable {
         val clock = Clock()
         val tasks = PhoneTasks(clock = clock::nowMs)
-        val log = ActionLog()
+        var beforeLogClock: () -> Unit = {}
+        val log = ActionLog(clock = { beforeLogClock(); System.currentTimeMillis() })
         val worker = SerialWorker("local-dismiss-test", clock::nowMs) { false }
         val ledger = PhoneTaskObservations(tasks)
         val prompts = mutableListOf<ConfirmRequest>()
+        val handoffCauses = mutableListOf<HandoffCause?>()
         val actions = mutableListOf<PhoneAction>()
         val tapped = mutableListOf<String>()
         var policies = PhonePolicies()
@@ -81,6 +83,7 @@ class PhoneLocalDismissTest {
             val waitLimits = mutableListOf<Long>()
             var defaultWaitMs = 1000L
             var onRuntimeFrame: (() -> Unit)? = null
+            var beforeTarget: ((ScreenElement) -> Unit)? = null
             override fun availability() = Availability(true)
             override fun foregroundPackage() = "sample.app"
             private fun capture(id: String = "${screen.prefix}${++counter}"): RuntimeFrame {
@@ -164,6 +167,7 @@ class PhoneLocalDismissTest {
 
             override fun target(screenId: String, elementId: Int): TargetInfo? {
                 val element = runtimeFrame(screenId)?.formatted?.element(elementId) ?: return null
+                beforeTarget?.invoke(element)
                 return TargetInfo(screenId, elementId, element.role, element.label,
                     if (element.label == "Skip") dismissalPackage else "sample.app", "Sample",
                     element.password, element.secret, element.editable, element.viewId,
@@ -214,6 +218,10 @@ class PhoneLocalDismissTest {
             override fun gate() = object : UserGate {
                 override fun confirm(request: ConfirmRequest): Decision { prompts += request; return answer(request) }
                 override fun handoff(reason: String, timeoutMs: Long) = HandoffResult.STOP
+                override fun handoff(reason: String, timeoutMs: Long, cause: HandoffCause?): HandoffResult {
+                    handoffCauses += cause
+                    return handoff(reason, timeoutMs)
+                }
                 override fun status(text: String?) {}
             }
             override fun a11yState() = A11yState.CONNECTED
@@ -872,6 +880,103 @@ class PhoneLocalDismissTest {
             assertNull(local.packageName)
             assertNull(local.traceIndex)
             assertFalse(f.last!!.text.contains("本机关了"))
+        }
+    }
+
+    @Test fun anIdlessControlWithChangedTextAtItsOldPositionHasNoConfirmedCloseReceipt() {
+        for (y in listOf(10, 11)) Fixture().use { f ->
+            f.afterTap = { label ->
+                f.driver.nodes = if (label == "Continue") listOf(button("Skip"))
+                    else listOf(button("Skipping…", y), button("Ready", 80))
+            }
+            val result = f.run(tap())
+            assertEquals(PlanOutcome.DONE, result.outcome)
+            assertEquals(listOf("Continue", "Skip"), f.tapped)
+            assertTrue(result.screen.orEmpty().contains("Skipping…"))
+            val local = result.steps.single().localActions.single()
+            assertEquals(PlanOutcome.DONE, local.outcome)
+            assertNull(local.closed)
+            assertNull(local.resolved)
+            assertNull(local.packageName)
+            assertNull(local.traceIndex)
+            assertFalse(f.last!!.text.contains("本机关了"))
+        }
+    }
+
+    @Test fun aMissingIdlessControlCanStillProduceAConfirmedCloseReceipt() {
+        Fixture().use { f ->
+            f.afterTap = { label ->
+                f.driver.nodes = if (label == "Continue") listOf(button("Skip"))
+                    else listOf(button("Ready", 80))
+            }
+            val result = f.run(tap())
+            assertEquals(PlanOutcome.DONE, result.outcome)
+            assertEquals(listOf("Continue", "Skip"), f.tapped)
+            val local = result.steps.single().localActions.single()
+            assertEquals(PlanOutcome.DONE, local.outcome)
+            assertEquals(true, local.closed)
+            assertEquals(PlanSelector.Literal(text = "Skip", role = "button"), local.resolved)
+            assertEquals("sample.app", local.packageName)
+            assertEquals(1, local.traceIndex)
+        }
+    }
+
+    @Test fun anAuxiliaryRunRefusalKeepsItsActualCauseForHandoff() {
+        Fixture().use { f ->
+            var deniedOwner: PhoneTasks.Owner? = null
+            f.driver.beforeTarget = { element ->
+                if (element.label == "Skip") {
+                    f.driver.beforeTarget = null
+                    assertEquals(listOf("Continue"), f.tapped)
+                    deniedOwner = checkNotNull(f.tasks.activeOwner())
+                    f.policies = f.policies.copy(denyPackages = listOf("sample.app"))
+                }
+            }
+            val result = f.run(tap())
+            assertTrue(f.tasks.isCurrent(checkNotNull(deniedOwner)))
+            assertEquals(PlanOutcome.DENIED, result.outcome)
+            assertEquals(1, result.stoppedAt)
+            assertEquals(listOf("Continue"), f.tapped)
+            assertTrue(result.steps.single().completed)
+            val local = result.steps.single().localActions.single()
+            assertEquals(PlanOutcome.DENIED, local.outcome)
+            assertNull(local.closed)
+            assertNull(local.resolved)
+            assertFalse(result.screen.orEmpty().contains("Skip"))
+            assertEquals("refused:deny-list", f.log.toMaps(20).single { it["tool"] == "local-dismiss" }["decision"])
+            f.call(PhoneToolCatalog.HANDOFF, mapOf("reason" to "Please handle the blocked application"))
+            assertEquals(listOf(HandoffCause.DENY_LIST), f.handoffCauses)
+            assertEquals(listOf("Continue"), f.tapped)
+        }
+    }
+
+    @Test fun anAuxiliaryRunRefusalCannotAttachItsCauseToAReplacementOwner() {
+        Fixture().use { f ->
+            var deniedOwner: PhoneTasks.Owner? = null
+            var replacement: PhoneTasks.Owner? = null
+            f.driver.beforeTarget = { element ->
+                if (element.label == "Skip") {
+                    f.driver.beforeTarget = null
+                    deniedOwner = checkNotNull(f.tasks.activeOwner())
+                    f.policies = f.policies.copy(denyPackages = listOf("sample.app"))
+                    // The parent was already logged. The next log is the actual local refusal,
+                    // after act returned but before its owner-checked result bookkeeping.
+                    f.beforeLogClock = {
+                        f.beforeLogClock = {}
+                        assertTrue(f.tasks.isCurrent(checkNotNull(deniedOwner)))
+                        f.tasks.endTask()
+                        replacement = (f.tasks.begin() as PhoneTasks.Begin.Go).owner
+                    }
+                }
+            }
+            f.run(tap())
+            assertFalse(f.tasks.isCurrent(checkNotNull(deniedOwner)))
+            assertTrue(f.tasks.isCurrent(checkNotNull(replacement)))
+            assertEquals(listOf("Continue"), f.tapped)
+            assertEquals("refused:deny-list", f.log.toMaps(20).single { it["tool"] == "local-dismiss" }["decision"])
+            f.call(PhoneToolCatalog.HANDOFF, mapOf("reason" to "Continue with the new task"))
+            assertEquals(listOf<HandoffCause?>(null), f.handoffCauses)
+            assertEquals(listOf("Continue"), f.tapped)
         }
     }
 
