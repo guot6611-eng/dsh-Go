@@ -124,6 +124,11 @@ class PhoneSkillPreparedSelectorTest {
             compile(contaminated, expect))
         assertEquals(PhoneSkillScriptCompiler.Result.Rejected(PhoneSkillScriptCompiler.Reason.PRIVATE_LITERAL),
             compile(PlanSelector.Literal(viewId = "example:id/public", role = "button"), expect))
+        val stable = contaminated.copy(viewId = "example:id/stable")
+        assertEquals(PlanSelector.Literal(viewId = "example:id/stable", role = "button",
+            within = PlanSelector.Literal(role = "list")), compiledTap(stable))
+        assertEquals(PhoneSkillScriptCompiler.Result.Rejected(PhoneSkillScriptCompiler.Reason.PRIVATE_LITERAL),
+            compile(stable, expect))
     }
 
     @Test fun anEmptySelectorOrScopeRejectsWithoutDroppingTheScope() {

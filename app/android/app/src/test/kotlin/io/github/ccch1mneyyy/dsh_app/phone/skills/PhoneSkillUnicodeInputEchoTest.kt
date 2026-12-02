@@ -100,6 +100,20 @@ class PhoneSkillUnicodeInputEchoTest {
 
     @Test fun expandingCaseEchoesAreRemovedInBothTaskOrders() = selectorEchoes(expanding)
 
+    @Test fun transformedEchoesCannotLeaveRoleOnlyActionTargets() {
+        for ((value, echo) in cases) {
+            val target = PlanSelector.Literal(text = echo, desc = "Account $echo", viewId = "example:id/$echo",
+                role = "button", index = 1, within = PlanSelector.Literal(desc = "Group $echo", role = "list", index = 1))
+            for (calls in listOf(listOf(typed(value), tap(target)), listOf(tap(target), typed(value)))) {
+                for (legacy in listOf(false, true)) {
+                    assertEquals(PhoneSkillScriptCompiler.Result.Rejected(PhoneSkillScriptCompiler.Reason.EMPTY_SELECTOR),
+                        compile(calls, legacy))
+                }
+                assertNotRetained(calls, value, echo)
+            }
+        }
+    }
+
     @Test fun actualInputLabelsAreCleanedBeforeAndAfterTheirSourceInput() {
         for ((value, echo) in cases) {
             val label = "Result $echo"
