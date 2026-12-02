@@ -1,6 +1,7 @@
 package io.github.ccch1mneyyy.dsh_app.phone
 
 import io.github.ccch1mneyyy.dsh_app.phone.a11y.*
+import io.github.ccch1mneyyy.dsh_app.phone.background.BackgroundRuntime
 import io.github.ccch1mneyyy.dsh_app.phone.runtime.*
 import java.time.ZoneId
 import java.util.PriorityQueue
@@ -44,9 +45,10 @@ class PhoneLocalDismissTest {
         }
     }
 
-    private inner class Fixture : AutoCloseable {
+    private inner class Fixture(private val screen: PhoneScreen = PhoneScreen.MAIN) : AutoCloseable {
         val clock = Clock()
         val tasks = PhoneTasks(clock = clock::nowMs)
+        val log = ActionLog()
         val worker = SerialWorker("local-dismiss-test", clock::nowMs) { false }
         val ledger = PhoneTaskObservations(tasks)
         val prompts = mutableListOf<ConfirmRequest>()
@@ -69,19 +71,22 @@ class PhoneLocalDismissTest {
         val driver = Driver()
 
         inner class Driver : PhoneDriver {
-            override val screen = PhoneScreen.MAIN
+            override val screen = this@Fixture.screen
             var nodes = listOf(button("Continue"))
             var latest: RuntimeFrame? = null
             var counter = 0
             var captures = 0
+            var nextCaptureDelayMs = 0L
             val waiting = RuntimeDriverWait()
             val waitLimits = mutableListOf<Long>()
             var defaultWaitMs = 1000L
             var onRuntimeFrame: (() -> Unit)? = null
             override fun availability() = Availability(true)
             override fun foregroundPackage() = "sample.app"
-            private fun capture(id: String = "s${++counter}"): RuntimeFrame {
+            private fun capture(id: String = "${screen.prefix}${++counter}"): RuntimeFrame {
                 captures++
+                clock.time.addAndGet(nextCaptureDelayMs)
+                nextCaptureDelayMs = 0
                 val root = UiNode(bounds = bounds, children = nodes)
                 val windows = listOf(UiWindow(1, WindowKind.APP, "sample.app", null, bounds, root))
                 fun visits(node: UiNode): Long = 1 + node.children.sumOf(::visits)
@@ -93,7 +98,7 @@ class PhoneLocalDismissTest {
                     hasSecretFields = secretFieldBounds(windows).isNotEmpty(), treeNodeVisits = count)
             }
             private fun publish() = capture().also { latest = it }.snapshot
-            override fun runtimeBaseline() = capture("s0")
+            override fun runtimeBaseline() = capture("${screen.prefix}0")
             override fun observe(detail: Boolean, image: Boolean) = publish()
             override fun runtimeFrame(screenId: String) = latest?.takeIf { it.snapshot.id == screenId }
                 ?.also { onRuntimeFrame?.invoke() }
@@ -103,9 +108,24 @@ class PhoneLocalDismissTest {
             }
 
             private fun settle(scope: RuntimeDriverWait.Scope, before: RuntimeFrame?) {
-                val limit = scope.limit(defaultWaitMs)
+                val limit = if (screen == PhoneScreen.BACKGROUND) BackgroundRuntime.postReadLimit(scope, defaultWaitMs)
+                    else scope.limit(defaultWaitMs)
                 waitLimits += limit
                 val since = clock.stamp().count
+                if (screen == PhoneScreen.BACKGROUND) {
+                    val waited = BackgroundRuntime.poll<RuntimeFrame>(null, limit, scope.request.remainingMs,
+                        clock::nowMs, { duration -> clock.awaitChange(clock.stamp().count,
+                            clock.nowMs() + duration) { false } },
+                        cancelled = { Thread.currentThread().isInterrupted || scope.request.remainingMs() <= 0 },
+                        read = ::capture, condition = scope.request.condition,
+                        same = BackgroundRuntime::same, changed = { BackgroundRuntime.changed(before, it) },
+                        yieldForLocalAction = scope.request.onLocalAction)
+                    scope.record(waited.waitMs, waited.waitedFor, waited.candidates)
+                    scope.recordEvents(0)
+                    if (waited.yieldedForLocalAction) scope.recordLocalActionYield()
+                    latest = waited.value
+                    return
+                }
                 var check: ConditionCheck? = null
                 val waited = RuntimeWaiter(clock).await(
                     since = since, firstMs = 300, quietMs = 100, timeoutMs = limit,
@@ -154,6 +174,7 @@ class PhoneLocalDismissTest {
                 val label = when (action) {
                     is PhoneAction.Tap -> checkNotNull(target(action.screenId, action.elementId)).label
                     is PhoneAction.Type -> checkNotNull(target(action.screenId, action.elementId)).label
+                    is PhoneAction.Key -> action.key.name.lowercase()
                     else -> error("Unexpected action $action")
                 }
                 val before = runtimeBaseline()
@@ -216,7 +237,7 @@ class PhoneLocalDismissTest {
                 override fun clipboardSet(text: String) = error("unused")
                 override fun clipboardGet() = error("unused")
             }
-        }, tasks, ActionLog(), worker)
+        }, tasks, log, worker)
 
         fun run(step: Map<String, Any?>): PhonePlanResult = call(PhoneToolCatalog.RUN,
             mapOf("steps" to listOf(step))).nativePlanResult!!
@@ -763,6 +784,111 @@ class PhoneLocalDismissTest {
             assertEquals(PlanOutcome.DONE, result.outcome)
             assertEquals(listOf("Continue", "Skip"), f.tapped)
             assertEquals(80L, result.steps.single().waitMs)
+        }
+    }
+
+    @Test fun aLateMetFrameCannotTurnTheDriversTimeoutIntoSuccess() {
+        lateMetFrame(readMs = 101, expected = PlanOutcome.EXPECT_FAILED, expectedTaps = listOf("Continue"))
+    }
+
+    @Test fun aFrameReadAtTheDeadlineCanStillMeetTheCondition() {
+        lateMetFrame(readMs = 100, expected = PlanOutcome.DONE, expectedTaps = listOf("Continue", "Ready"))
+    }
+
+    private fun lateMetFrame(readMs: Long, expected: PlanOutcome, expectedTaps: List<String>) {
+        Fixture().use { f ->
+            f.afterTap = { label ->
+                f.driver.nodes = page()
+                if (label == "Continue") f.driver.nextCaptureDelayMs = readMs
+            }
+            val result = checkNotNull(f.call(PhoneToolCatalog.RUN, mapOf("steps" to listOf(
+                tap(timeoutMs = 100), mapOf("do" to "tap", "on" to mapOf("text" to "Ready"))
+            ))).nativePlanResult)
+            assertEquals(readMs, result.steps.first().waitMs)
+            assertTrue(result.screen.orEmpty().contains("Ready"))
+            assertEquals(expected, result.outcome)
+            assertEquals(expectedTaps, f.tapped)
+            assertEquals(if (expected == PlanOutcome.DONE) WaitedFor.EXPECT else WaitedFor.TIMEOUT,
+                result.steps.first().waitedFor)
+            assertEquals(expected == PlanOutcome.DONE, result.steps.first().satisfiedExpect != null)
+        }
+    }
+
+    @Test fun refusingAnAuxiliaryTapKeepsTheRunCollectionBody() {
+        Fixture().use { f ->
+            f.driver.nodes = listPage()
+            f.answer = { Decision.DENY }
+            val result = f.run(mapOf("do" to "collect", "on" to mapOf("role" to "列表"), "max_pages" to 1))
+            assertEquals(1, f.collections)
+            assertTrue(f.tapped.isEmpty())
+            assertEquals(PlanOutcome.DENIED, result.outcome)
+            assertTrue(result.steps.single().output.orEmpty().contains("row one"))
+            assertTrue(result.steps.single().output.orEmpty().contains("row two"))
+            assertFalse(f.last!!.text, f.last!!.text.contains("row one"))
+            assertFalse(f.last!!.text, f.last!!.text.contains("row two"))
+            assertEquals("denied", f.log.last()?.decision)
+        }
+    }
+
+    @Test fun refusingAnAuxiliaryTapKeepsTheIndependentCollectionBody() {
+        Fixture().use { f ->
+            f.driver.nodes = listPage()
+            f.call(PhoneToolCatalog.SCREEN, mapOf("image" to false))
+            f.answer = { Decision.DENY }
+            val out = f.call(PhoneToolCatalog.COLLECT,
+                mapOf("screen" to checkNotNull(f.driver.latest).snapshot.id, "list" to 1, "max_pages" to 1))
+            assertEquals(1, f.collections)
+            assertTrue(f.tapped.isEmpty())
+            assertEquals(PlanOutcome.DENIED, out.nativePlanResult!!.outcome)
+            assertTrue(out.isError)
+            assertTrue(out.text, out.text.contains("row one") && out.text.contains("row two"))
+            assertTrue(out.nativePlanResult!!.steps.single().output.orEmpty().contains("row two"))
+            assertEquals("denied", f.log.last()?.decision)
+        }
+
+
+    @Test fun aStableViewIdWithChangedLabelDoesNotProveTheControlClosed() {
+        stableControlAfterClick(button("Skipping…", viewId = "sample.app:id/skip"))
+    }
+
+    @Test fun aStableViewIdWithChangedRoleDoesNotProveTheControlClosed() {
+        stableControlAfterClick(button("Skip", viewId = "sample.app:id/skip").copy(
+            className = "android.widget.EditText", editable = true))
+    }
+
+    private fun stableControlAfterClick(remaining: UiNode) {
+        Fixture().use { f ->
+            f.afterTap = { label ->
+                f.driver.nodes = if (label == "Continue") popup()
+                    else listOf(remaining, button("Ready", 80))
+            }
+            val result = f.run(tap())
+            assertEquals(PlanOutcome.DONE, result.outcome)
+            assertEquals(listOf("Continue", "Skip"), f.tapped)
+            val local = result.steps.single().localActions.single()
+            assertEquals(PlanOutcome.DONE, local.outcome)
+            assertEquals(false, local.closed)
+            assertNull(local.resolved)
+            assertNull(local.packageName)
+            assertNull(local.traceIndex)
+            assertFalse(f.last!!.text.contains("本机关了"))
+        }
+    }
+
+    @Test fun backgroundUnconditionalSettlingKeepsItsReceiptAndContinuesThroughCore() {
+        for (timeout in listOf(1L, 100L, 200L, 250L)) Fixture(PhoneScreen.BACKGROUND).use { f ->
+            f.afterTap = { f.driver.nodes = listOf(button("Continue")) }
+            val result = checkNotNull(f.call(PhoneToolCatalog.RUN, mapOf("screen" to "background",
+                "steps" to listOf(
+                    mapOf("do" to "tap", "on" to mapOf("text" to "Continue"), "timeout_ms" to timeout),
+                    mapOf("do" to "key", "key" to "back")))).nativePlanResult)
+            assertEquals(PlanOutcome.DONE, result.outcome)
+            assertEquals(listOf("Continue", "back"), f.tapped)
+            assertEquals(2, result.steps.size)
+            assertEquals(250L, result.steps.first().waitMs)
+            assertEquals(WaitedFor.STABLE, result.steps.first().waitedFor)
+            assertTrue(result.steps.all { it.localActions.isEmpty() && it.completed })
+            assertEquals(1500L, f.clock.nowMs())
         }
     }
 }

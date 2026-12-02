@@ -789,6 +789,21 @@ class PhoneCore(
             private fun localKey(element: ScreenElement): List<String?> = listOf(element.packageName,
                 element.windowId.toString(), element.viewId, element.role, element.label)
 
+            // A stable view id can remain while its visible label or role changes.
+            // Treat that as a possibly remaining control, not evidence of disappearance.
+            private fun sameLocalControl(current: ScreenElement, target: ScreenElement): Boolean {
+                if (current.packageName != target.packageName) return false
+                return if (!target.viewId.isNullOrBlank()) current.viewId == target.viewId
+                    else current.viewId == target.viewId && current.role == target.role && current.label == target.label
+            }
+
+            private fun preserveReceipt(initial: RuntimeDispatch, completed: RuntimeDispatch): RuntimeDispatch =
+                if (initial.outcome == PlanOutcome.DONE && completed.outcome != PlanOutcome.DONE && completed.localActions.isNotEmpty())
+                    completed.copy(message = listOfNotNull(initial.message.takeUnless {
+                        call.name == PhoneToolCatalog.RUN && initial.output != null
+                    }, completed.message).distinct().joinToString("\n"))
+                else completed
+
             private fun localWait(wait: RuntimeWait, attempted: Set<List<String?>>): RuntimeWait = wait.copy(
                 onLocalAction = { frame ->
                     val candidate = LocalDismissCandidates.find(frame)
@@ -811,7 +826,8 @@ class PhoneCore(
                 }, actual, stop?.message ?: readRefused?.message ?: out.text, observed.waitMs, observed.waitedFor,
                     candidates = if (readRefused == null) observed.candidates else emptyList(),
                     waitEventCount = observed.waitEventCount, treeNodeVisits = observed.treeNodeVisits,
-                    yieldedForLocalAction = observed.yieldedForLocalAction)
+                    yieldedForLocalAction = observed.yieldedForLocalAction,
+                    localDecision = out.decision.takeIf { out.error })
             }
 
             private fun waitResult(driver: PhoneDriver, result: RuntimeDispatch,
@@ -840,23 +856,29 @@ class PhoneCore(
                 fun accept(next: RuntimeDispatch) {
                     result = next.copy(waitMs = result.waitMs + next.waitMs,
                         message = if (next.outcome == PlanOutcome.DONE) initial.message else next.message,
-                        output = initial.output.takeIf { next.outcome == PlanOutcome.DONE },
+                        output = initial.output,
                         waitEventCount = add(result.waitEventCount, next.waitEventCount),
                         treeNodeVisits = add(result.treeNodeVisits, next.treeNodeVisits), localActions = actions.toList(),
-                        targetSensitive = initial.targetSensitive, inputLabel = initial.inputLabel)
+                        targetSensitive = initial.targetSensitive, inputLabel = initial.inputLabel,
+                        localDecision = next.localDecision ?: result.localDecision)
                 }
-                fun remainingWait() = wait.timeoutMs?.let { (it - result.waitMs).coerceAtLeast(0) }
+                // timeout_ms bounds an expectation; ordinary settling keeps the driver's allowance.
+                fun remainingWait() = wait.timeoutMs?.takeIf { wait.condition != null }
+                    ?.let { (it - result.waitMs).coerceAtLeast(0) }
                 fun nextWait(automatic: Boolean) = wait.copy(timeoutMs = remainingWait(), onBeforeDispatch = null,
                     onLocalAction = wait.onLocalAction.takeIf { automatic })
                 while (result.outcome == PlanOutcome.DONE) {
                     interrupted()?.let { return result.copy(outcome = it.outcome, message = it.message, localActions = actions.toList()) }
                     val frame = result.frame ?: break
+                    // Preserve the driver's deadline result before examining its retained late frame.
+                    if (result.waitedFor == WaitedFor.TIMEOUT) return result.copy(
+                        yieldedForLocalAction = false, localActions = actions.toList())
                     val check = wait.condition?.invoke(frame)
                     refused.get()?.let { return result.copy(outcome = it.outcome, message = it.message, localActions = actions.toList()) }
                     if (check != null && check != ConditionCheck.Pending) return result.copy(
                         waitedFor = WaitedFor.EXPECT, yieldedForLocalAction = false, localActions = actions.toList(),
                         candidates = (check as? ConditionCheck.Ambiguous)?.candidates.orEmpty())
-                    if (result.waitedFor == WaitedFor.TIMEOUT || remainingWait() == 0L) return result.copy(
+                    if (remainingWait() == 0L) return result.copy(
                         waitedFor = WaitedFor.TIMEOUT, yieldedForLocalAction = false, localActions = actions.toList())
                     val candidate = if (allowMore && attempted.size < 3 && returnedCollectionPolicy?.autoDismissEnabled != false)
                         LocalDismissCandidates.find(frame) else null
@@ -892,7 +914,7 @@ class PhoneCore(
                     val dispatched = localResult(observed, refused)
                     val after = dispatched.frame
                     val closed = if (dispatched.outcome != PlanOutcome.DONE || after == null) null
-                        else if (after.formatted.elements.any { localKey(it) == key }) false
+                        else if (after.formatted.elements.any { sameLocalControl(it, target) }) false
                         else if (after.complete && after.formatted.hidden == 0 &&
                             after.snapshot.packageName == frame.snapshot.packageName) true else null
                     if (closed == true) {
@@ -1011,13 +1033,12 @@ class PhoneCore(
                         waitEventCount = observed.waitEventCount, treeNodeVisits = observed.treeNodeVisits,
                         targetSensitive = out.targetSensitive, inputLabel = out.inputLabel.takeIf { readRefused == null && inputReadable },
                         yieldedForLocalAction = observed.yieldedForLocalAction)
-                    val completed = completeLocalWait(driver, initial, request, attempted, refused)
+                    val completed = preserveReceipt(initial, completeLocalWait(driver, initial, request, attempted, refused))
                     if (completed.localActions.isNotEmpty() || completed.outcome != initial.outcome) lastOut = checkNotNull(lastOut).copy(
-                        text = listOf(if (completed.outcome == PlanOutcome.DONE) out.text
-                            else if (call.name == PhoneToolCatalog.OPEN) listOf(out.text, completed.message.orEmpty()).distinct().joinToString("\n")
-                            else completed.message.orEmpty(),
+                        text = listOf(completed.message ?: out.text,
                             localActionSummary(completed.localActions)).filter { it.isNotEmpty() }.joinToString("\n"),
                         error = completed.outcome != PlanOutcome.DONE, screen = latestShown,
+                        decision = if (completed.outcome == PlanOutcome.DONE) out.decision else completed.localDecision ?: completed.outcome.wire,
                         openedPackage = latestShown?.packageName.takeIf { call.name == PhoneToolCatalog.OPEN && completed.outcome == PlanOutcome.DONE })
                     return completed
                 }
@@ -1035,10 +1056,11 @@ class PhoneCore(
                     observed.waitEventCount, observed.treeNodeVisits,
                     targetSensitive = out.targetSensitive, inputLabel = out.inputLabel.takeIf { readRefused == null && inputReadable && !sensitiveResult },
                     yieldedForLocalAction = observed.yieldedForLocalAction)
-                val completed = completeLocalWait(driver, initial, request, attempted, refused)
+                val completed = preserveReceipt(initial, completeLocalWait(driver, initial, request, attempted, refused))
                 if (call.name != PhoneToolCatalog.RUN && completed.localActions.isNotEmpty()) {
-                    lastOut = out.copy(text = listOf(out.text, localActionSummary(completed.localActions)).joinToString("\n"),
-                        screen = latestShown)
+                    lastOut = out.copy(text = listOf(completed.message ?: out.text, localActionSummary(completed.localActions)).joinToString("\n"),
+                        error = completed.outcome != PlanOutcome.DONE, screen = latestShown,
+                        decision = if (completed.outcome == PlanOutcome.DONE) out.decision else completed.localDecision ?: completed.outcome.wire)
                 }
                 return completed
             }

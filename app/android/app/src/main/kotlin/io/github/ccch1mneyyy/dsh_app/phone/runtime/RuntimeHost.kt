@@ -63,6 +63,8 @@ data class RuntimeDispatch(
     val inputLabel: String? = null,
     val yieldedForLocalAction: Boolean = false,
     internal val localActions: List<LocalActionResult> = emptyList(),
+    /** Audit decision of a refused auxiliary action; never serialized into a model selector. */
+    internal val localDecision: String? = null,
 )
 
 /** Platform failures return an explicit dispatch; interruption may throw and stops the plan. */

@@ -1,5 +1,6 @@
 package io.github.ccch1mneyyy.dsh_app.phone.skills
 
+import io.github.ccch1mneyyy.dsh_app.phone.SafetyGate
 import java.io.IOException
 
 /** Native channel projections and the smaller, engine-only proposal/observation protocol. */
@@ -11,6 +12,9 @@ internal class PhoneSkillService(
     private val template: () -> String,
     private val event: (Map<String, Any?>) -> Unit,
     private val currentApps: (Set<String>) -> List<PhoneSkillScript.App> = { emptyList() },
+    private val readRefusal: (String) -> SafetyGate.Verdict.Refuse? = {
+        throw PhoneSkillProblem("unavailable", "Phone control is unavailable.")
+    },
 ) {
     fun ui(method: String, args: Map<*, *>, store: PhoneSkillStore): Map<String, Any?> = when (method) {
         "skills.list" -> store.list().toMap(learn())
@@ -47,7 +51,14 @@ internal class PhoneSkillService(
                     "quarantined" to store.quarantined(skills.map { it.document.name }.toSet()))
             }
             "get" -> store.get(args.string("name")).let { row(it) + ("body" to it.body) }
-            "knowledge" -> store.knowledge(PhoneTaskTrace.safePackage(args.string("package")) ?: invalidSkill("package"))
+            "knowledge" -> {
+                val pkg = PhoneTaskTrace.safePackage(args.string("package")) ?: invalidSkill("package")
+                fun checkRead() { readRefusal(pkg)?.let { throw PhoneSkillProblem("denied", it.message) } }
+                checkRead()
+                val knowledge = store.knowledge(pkg)
+                checkRead()
+                knowledge
+            }
             "read" -> {
                 val key = runKey(args)
                 val reads = args["reads"] as? List<*> ?: invalidSkill("reads")

@@ -3,6 +3,10 @@ package io.github.ccch1mneyyy.dsh_app.phone.skills
 import io.github.ccch1mneyyy.dsh_app.phone.Json
 import io.github.ccch1mneyyy.dsh_app.phone.PhoneAction
 import io.github.ccch1mneyyy.dsh_app.phone.PhoneTasks
+import io.github.ccch1mneyyy.dsh_app.phone.PhonePolicies
+import io.github.ccch1mneyyy.dsh_app.phone.PhoneUnlocks
+import io.github.ccch1mneyyy.dsh_app.phone.SafetyGate
+import io.github.ccch1mneyyy.dsh_app.phone.SafetyRules
 import io.github.ccch1mneyyy.dsh_app.phone.ScreenSnapshot
 import io.github.ccch1mneyyy.dsh_app.phone.TargetInfo
 import io.github.ccch1mneyyy.dsh_app.phone.a11y.*
@@ -30,7 +34,10 @@ class PhoneSkillKnowledgeServiceTest {
     private val native get() = File(folder.root, "native")
     private val knowledge get() = File(native, "knowledge.json")
     private var learning = true
-    private val service = PhoneSkillService(runs, { learning }, { learning = it }, { true }, { "Draft a procedure" }, {})
+    private var readPolicy = PhonePolicies()
+    private val readGate = SafetyGate({ readPolicy }, PhoneTasks(), { null })
+    private val service = PhoneSkillService(runs, { learning }, { learning = it }, { true }, { "Draft a procedure" }, {},
+        readRefusal = { readGate.checkRead(it, null) })
     private fun store(): PhoneSkillStore {
         val root = File(folder.root, "rootfs")
         File(root, "root/.dsh").mkdirs()
@@ -434,5 +441,76 @@ class PhoneSkillKnowledgeServiceTest {
         val failure = assertThrows(PhoneSkillProblem::class.java) { read(store, "../other") }
         assertEquals("invalid", failure.code)
         assertFalse(native.exists())
+    }
+
+    private fun seedKnowledge(store: PhoneSkillStore, pkg: String = app) {
+        val group = checkNotNull(PhoneSkillPageKnowledge.project("main", conjunction.toJson()))
+        store.rememberKnowledge(mapOf(pkg to listOf(group)), mapOf(pkg to listOf("Skip")))
+    }
+
+    @Test fun revokingAppReadBlocksBothKnowledgeTablesWithoutDeletingHistory() {
+        val store = store()
+        seedKnowledge(store)
+        val expected = read(store)
+        assertEquals(1, (expected["groups"] as List<*>).size)
+        assertEquals(listOf("Skip"), expected["closedControls"])
+        val before = knowledge.readBytes()
+
+        readPolicy = readPolicy.copy(denyPackages = listOf(app))
+        val refused = assertThrows(PhoneSkillProblem::class.java) { read(store) }
+        assertEquals("denied", refused.code)
+        assertEquals(checkNotNull(readGate.checkRead(app, null)).message, refused.detail)
+        assertArrayEquals(before, knowledge.readBytes())
+
+        readPolicy = readPolicy.copy(denyPackages = emptyList())
+        assertEquals(expected, read(store()))
+        assertArrayEquals(before, knowledge.readBytes())
+    }
+
+    @Test fun knowledgeReadsUseTheExistingOwnAppRuleAndItsUnlock() {
+        val pkg = SafetyRules.OWN_PACKAGE
+        val store = store()
+        seedKnowledge(store, pkg)
+        val before = knowledge.readBytes()
+        val refused = assertThrows(PhoneSkillProblem::class.java) { read(store, pkg) }
+        assertEquals("denied", refused.code)
+        assertEquals(checkNotNull(readGate.checkRead(pkg, null)).message, refused.detail)
+        assertArrayEquals(before, knowledge.readBytes())
+
+        readPolicy = readPolicy.copy(unlocks = PhoneUnlocks(ownApp = true))
+        val allowed = read(store, pkg)
+        assertEquals(1, (allowed["groups"] as List<*>).size)
+        assertEquals(listOf("Skip"), allowed["closedControls"])
+        assertArrayEquals(before, knowledge.readBytes())
+    }
+
+    @Test fun revokingReadAfterTheFirstCheckCannotPublishKnowledge() {
+        val store = store()
+        seedKnowledge(store)
+        val before = knowledge.readBytes()
+        var checks = 0
+        val changing = PhoneSkillService(runs, { true }, {}, { true }, { "Draft" }, {}, readRefusal = { pkg ->
+            val refusal = readGate.checkRead(pkg, null)
+            if (++checks == 1) readPolicy = readPolicy.copy(denyPackages = listOf(pkg))
+            refusal
+        })
+        val refused = assertThrows(PhoneSkillProblem::class.java) {
+            changing.engine(mapOf("op" to "knowledge", "package" to app), store, runs.epoch(), null)
+        }
+        assertEquals("denied", refused.code)
+        assertEquals(2, checks)
+        assertArrayEquals(before, knowledge.readBytes())
+    }
+
+    @Test fun knowledgeIsUnavailableWithoutTheProductionReadPolicyBinding() {
+        val store = store()
+        seedKnowledge(store)
+        val before = knowledge.readBytes()
+        val unbound = PhoneSkillService(runs, { true }, {}, { true }, { "Draft" }, {})
+        val refused = assertThrows(PhoneSkillProblem::class.java) {
+            unbound.engine(mapOf("op" to "knowledge", "package" to app), store, runs.epoch(), null)
+        }
+        assertEquals("unavailable", refused.code)
+        assertArrayEquals(before, knowledge.readBytes())
     }
 }
