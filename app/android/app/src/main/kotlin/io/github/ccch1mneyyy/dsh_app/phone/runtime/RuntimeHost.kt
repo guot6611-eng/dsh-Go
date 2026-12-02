@@ -34,6 +34,8 @@ data class RuntimeWait(
     val stopOnSensitive: Boolean = false,
     /** Detection only: return the retained observation to the host before any local action. */
     val onLocalAction: ((RuntimeFrame) -> Boolean)? = null,
+    /** Earlier captures may stay inside this call; render the returned capture without a screen delta. */
+    val fullResultScreen: Boolean = false,
 ) {
     internal fun shouldStopForSensitive(hidden: Boolean, hasSecretFields: () -> Boolean): Boolean =
         stopOnSensitive && (hidden || hasSecretFields())

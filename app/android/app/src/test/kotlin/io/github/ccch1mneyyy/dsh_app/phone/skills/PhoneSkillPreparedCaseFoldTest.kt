@@ -75,17 +75,26 @@ class PhoneSkillPreparedCaseFoldTest {
             val target = PlanSelector.Literal(text = echo, desc = "Account $echo", viewId = "example:id/$echo",
                 role = "button", index = 1,
                 within = PlanSelector.Literal(text = "Group $echo", role = "list", index = 1))
-            for (records in listOf(append(typed(value), tap(target)), append(tap(target), typed(value)))) {
+            val observed = mapOf("exists" to target.toJson())
+            for (expect in listOf(done, observed)) {
+                for (records in listOf(append(typed(value), tap(target, expect)), append(tap(target, expect), typed(value)))) {
+                    assertEquals(PhoneSkillScriptCompiler.Result.Rejected(PhoneSkillScriptCompiler.Reason.EMPTY_SELECTOR),
+                        compile(records))
+                    assertFalse(retained(records).contains(value)); assertFalse(retained(records).contains(echo))
+                }
+            }
+            val stable = target.copy(viewId = "example:id/stable")
+            for (records in listOf(append(typed(value), tap(stable)), append(tap(stable), typed(value)))) {
                 val script = ready(records)
                 val step = script.bind(mapOf(script.parameters.single().name to "replacement"))
                     .steps.single { it.action is PlanAction.Tap }
-                val cleaned = PlanSelector.Literal(role = "button", within = PlanSelector.Literal(role = "list"))
+                val cleaned = PlanSelector.Literal(viewId = "example:id/stable", role = "button",
+                    within = PlanSelector.Literal(role = "list"))
                 assertEquals(cleaned, (step.action as PlanAction.Tap).on)
                 assertEquals(PlanCondition.App("example.app"), step.expect)
                 assertFalse(retained(records).contains(value)); assertFalse(retained(records).contains(echo))
             }
-            val observed = mapOf("exists" to target.toJson())
-            for (records in listOf(append(typed(value), tap(target, observed)), append(tap(target, observed), typed(value)))) {
+            for (records in listOf(append(typed(value), tap(stable, observed)), append(tap(stable, observed), typed(value)))) {
                 assertEquals(PhoneSkillScriptCompiler.Result.Rejected(PhoneSkillScriptCompiler.Reason.PRIVATE_LITERAL),
                     compile(records))
                 assertFalse(retained(records).contains(value)); assertFalse(retained(records).contains(echo))
