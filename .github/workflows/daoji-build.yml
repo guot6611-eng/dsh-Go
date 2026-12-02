@@ -63,6 +63,7 @@ jobs:
           cp assets/runtime/manifest.json "$OUT/assets/runtime/manifest.json"
           cp -r assets/runtime/licenses "$OUT/assets/runtime/"
           cp lib/arm64-v8a/*.so "$OUT/jniLibs/arm64-v8a/"
+          cd "$GITHUB_WORKSPACE"
           python3 -I tooling/check_runtime_bundle.py arm64
 
       - name: Build APK (arm64 release)
