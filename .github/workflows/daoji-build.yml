@@ -30,10 +30,10 @@ jobs:
           NDK_ROOT="$ANDROID_HOME/ndk/28.2.13676358"
           if [ ! -f "$NDK_ROOT/source.properties" ]; then
             cd /tmp
-            curl -sL -o ndk.zip https://dl.google.com/android/repository/android-ndk-r28b-linux.zip
+            curl -sL -o ndk.zip https://dl.google.com/android/repository/android-ndk-r28c-linux.zip
             unzip -q ndk.zip -d /tmp/ndk-x
             mkdir -p "$NDK_ROOT"
-            mv /tmp/ndk-x/android-ndk-r28b/* "$NDK_ROOT/"
+            mv /tmp/ndk-x/android-ndk-r28c/* "$NDK_ROOT/"
             rm -rf /tmp/ndk-x ndk.zip
           fi
           grep "Pkg.Revision" "$NDK_ROOT/source.properties"
