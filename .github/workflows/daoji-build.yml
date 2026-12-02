@@ -24,6 +24,11 @@ jobs:
           channel: stable
           cache: true
 
+      - name: Install NDK
+        run: |
+          echo "y" | sudo env ANDROID_HOME=/usr/local/lib/android/sdk $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --install "ndk;28.2.13676358" >/dev/null 2>&1 ||           (cd /tmp && curl -sL https://dl.google.com/android/repository/android-ndk-r28b-linux.zip -o ndk.zip && unzip -q ndk.zip -d /usr/local/lib/android/sdk/ndk-bundle-tmp && mkdir -p /usr/local/lib/android/sdk/ndk/28.2.13676358 && mv /usr/local/lib/android/sdk/ndk-bundle-tmp/android-ndk-r28b/* /usr/local/lib/android/sdk/ndk/28.2.13676358/ && rm -rf /usr/local/lib/android/sdk/ndk-bundle-tmp)
+          ls /usr/local/lib/android/sdk/ndk/ 2>/dev/null
+
       - name: Prepare bloodline runtime bundle
         run: |
           set -euo pipefail
