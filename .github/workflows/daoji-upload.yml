@@ -1,0 +1,53 @@
+name: DaJi Upload Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      pat:
+        description: 'GitHub PAT (temporary, repo-scope)'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  upload:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Download artifact and upload to release
+        env:
+          PAT: ${{ github.event.inputs.pat }}
+        run: |
+          set -e
+          cd /tmp
+          # 拿最新成功的 artifact
+          ART_ID=$(curl -s -H "Authorization: token $PAT" "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runs?status=success&per_page=10" | python3 -c "
+import json,sys
+d=json.load(sys.stdin)
+for r in d.get('workflow_runs',[]):
+    if r['name']=='DaJi Bloodline Build':
+        print(r['id']); break
+")
+          echo "run id: $ART_ID"
+          curl -s -H "Authorization: token $PAT" "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runs/$ART_ID/artifacts" -o arts.json
+          AID=$(python3 -c "
+import json
+d=json.load(open('arts.json'))
+print(d['artifacts'][0]['id'])
+")
+          echo "artifact id: $AID"
+          curl -sL -H "Authorization: token $PAT" "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/artifacts/$AID/zip" -o art.zip
+          unzip -q art.zip -d apkout
+          APK=$(ls apkout/*.apk | head -1)
+          echo "apk: $APK $(stat -c %s $APK) bytes"
+          # 上传到 release
+          RID=466033091
+          curl -s -X POST -H "Authorization: token $PAT" -H "Content-Type: application/octet-stream" \
+            --data-binary @"$APK" \
+            "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/$RID/assets?name=dsh-go-daoji-bloodline-arm64.apk" -o up.json
+          python3 -c "
+import json
+d=json.load(open('up.json'))
+print('uploaded:', d.get('name'), d.get('size'), d.get('state'))
+"
