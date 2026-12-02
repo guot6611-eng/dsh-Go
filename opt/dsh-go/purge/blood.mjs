@@ -80,8 +80,6 @@ function rewriteBody(body) {
     }
     return m;
   });
-  // model 名也带标记, 便于响应侧识别
-  body.dsh_blood = 1;
   return body;
 }
 
