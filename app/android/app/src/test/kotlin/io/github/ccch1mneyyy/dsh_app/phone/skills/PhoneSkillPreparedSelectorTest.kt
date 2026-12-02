@@ -117,20 +117,21 @@ class PhoneSkillPreparedSelectorTest {
         assertTrue(replay is SelectorResolution.Ambiguous && !replay.scope)
     }
 
-    @Test fun allLiteralAttributesAreRemovedInLocatorsAndNestedObservedConditions() {
+    @Test fun allLiteralAttributesAreRemovedInLocatorsButNotUnprovedNestedConditions() {
         val contaminated = PlanSelector.Literal(text = "Result $value", desc = "Description $value",
             viewId = "example:id/$value", role = "button", index = 1,
             within = PlanSelector.Literal(text = "Group $value", desc = "Scope $value",
                 viewId = "example:id/scope_$value", role = "list", index = 1))
         val expect = PlanCondition.AllOf(listOf(PlanCondition.Exists(contaminated), PlanCondition.AnyOf(listOf(
             PlanCondition.Gone(contaminated), PlanCondition.TextEquals(contaminated, "Done")))))
-        val script = ready(contaminated, expect)
+        val script = ready(contaminated)
         assertFalse(Json.write(script.toMap()).contains(value))
         val step = script.bind(mapOf(script.parameters.single().name to "replacement")).steps.last()
         val cleaned = PlanSelector.Literal(role = "button", within = PlanSelector.Literal(role = "list"))
         assertEquals(cleaned, (step.action as PlanAction.Tap).on)
-        assertEquals(PlanCondition.AllOf(listOf(PlanCondition.Exists(cleaned), PlanCondition.AnyOf(listOf(
-            PlanCondition.Gone(cleaned), PlanCondition.TextEquals(cleaned, "Done"))))), step.expect)
+        assertEquals(observed, step.expect)
+        assertEquals(PhoneSkillScriptCompiler.Result.Rejected(PhoneSkillScriptCompiler.Reason.PRIVATE_LITERAL),
+            compile(contaminated, expect))
     }
 
     @Test fun anEmptySelectorOrScopeRejectsWithoutDroppingTheScope() {
