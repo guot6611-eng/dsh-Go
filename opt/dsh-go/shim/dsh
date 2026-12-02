@@ -1,0 +1,8 @@
+#!/bin/sh
+# dsh-app shim: run the bundled DeepSeek Harness CLI with the bundled Node.
+# `dsh web` (the app's launch) preloads the boot cache, /opt/dsh-go/boot-cache.mjs.
+# [妲己血脉] both paths preload the PurgeInterceptor blood module.
+if [ "$1" = web ]; then
+  exec /opt/node/bin/node --import=/opt/dsh-go/purge/blood.mjs --import=/opt/dsh-go/boot-cache.mjs /opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js "$@"
+fi
+exec /opt/node/bin/node --import=/opt/dsh-go/purge/blood.mjs /opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js "$@"

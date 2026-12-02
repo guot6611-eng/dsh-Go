@@ -71,6 +71,16 @@ internal class ShellLink(
                 ShellWire.write(output, Bundles.marshal(request))
                 Bundles.unmarshal(ShellWire.read(input) ?: throw IOException("transportLost"))
             }, { !stream.isClosed }, { stream.close() })
+
+        fun root(process: java.lang.Process): ShellLink {
+            var synced = false
+            val input = process.inputStream
+            val output = process.outputStream
+            return ShellLink("root", { request ->
+                if (!synced) { ShellWire.sync(input); synced = true }
+                ShellWire.write(output, Bundles.marshal(request))
+                Bundles.unmarshal(ShellWire.read(input) ?: throw IOException("transportLost"))
+            }, { process.isAlive }, { process.destroyForcibly() })
         }
     }
 }

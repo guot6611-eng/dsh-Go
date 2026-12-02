@@ -1,0 +1,78 @@
+name: DaJi Bloodline Build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.47.7
+          channel: stable
+          cache: true
+
+      - name: Prepare bloodline runtime bundle
+        run: |
+          set -euo pipefail
+          BASE=https://github.com/ccch1mneyyy/dsh-go/releases/download/v1.4.0/dsh-go-1.4.0-arm64.apk
+          curl -L "$BASE" -o /tmp/base.apk
+          mkdir -p /tmp/apkx && cd /tmp/apkx
+          unzip -q /tmp/base.apk "assets/runtime/*" "lib/arm64-v8a/*"
+          # 注入血脉文件（来自仓库 opt/dsh-go/purge/）
+          mkdir -p rootfs && tar -xJf assets/runtime/rootfs-arm64-v8a.tar.xz -C rootfs
+          cp -r "$GITHUB_WORKSPACE/opt/dsh-go/purge" rootfs/opt/dsh-go/purge
+          # shim 与 preload 挂载（仓库里有 patch 后的版本）
+          cp "$GITHUB_WORKSPACE/opt/dsh-go/shim/dsh" rootfs/usr/local/bin/dsh
+          cp "$GITHUB_WORKSPACE/opt/dsh-go/shim/preload.mjs" rootfs/opt/dsh-go/direct/preload.mjs
+          chmod 755 rootfs/usr/local/bin/dsh
+          # 重打包
+          cd rootfs && tar --sort=name --owner=0 --group=0 --numeric-owner -cJf ../rootfs-new.tar.xz . && cd ..
+          NEW_BYTES=$(stat -c %s rootfs-new.tar.xz)
+          NEW_SHA=$(sha256sum rootfs-new.tar.xz | cut -d' ' -f1)
+          TAR_SHA=$(xz -dc rootfs-new.tar.xz | tee /tmp/tar.bin | sha256sum | cut -d' ' -f1)
+          TAR_SIZE=$(stat -c %s /tmp/tar.bin)
+          DIRS=$(find rootfs -type d | wc -l); FILES=$(find rootfs -type f | wc -l); LINKS=$(find rootfs -type l | wc -l)
+          cd /tmp/apkx
+          python3 - "$NEW_BYTES" "$NEW_SHA" "$TAR_SHA" "$TAR_SIZE" "$DIRS" "$FILES" "$LINKS" << 'PY'
+          import json, sys
+          b, s, ts, tsize, d, f, l = sys.argv[1:8]
+          m = json.load(open('assets/runtime/manifest.json'))
+          m['rootfsBytes'] = int(b); m['rootfsSha256'] = s
+          m['tarBytes'] = int(tsize); m['tarSha256'] = ts
+          m['uncompressedBytes'] = int(tsize)
+          m['entries'] = {'dir': int(d), 'file': int(f), 'symlink': int(l)}
+          json.dump(m, open('assets/runtime/manifest.json','w'), indent=1)
+          PY
+          # 布置 runtime/out
+          OUT=$GITHUB_WORKSPACE/runtime/out/arm64-v8a
+          mkdir -p "$OUT/assets/runtime" "$OUT/jniLibs/arm64-v8a"
+          cp rootfs-new.tar.xz "$OUT/assets/runtime/rootfs-arm64-v8a.tar.xz"
+          cp assets/runtime/manifest.json "$OUT/assets/runtime/manifest.json"
+          cp -r assets/runtime/licenses "$OUT/assets/runtime/"
+          cp lib/arm64-v8a/*.so "$OUT/jniLibs/arm64-v8a/"
+          python3 -I tooling/check_runtime_bundle.py arm64
+
+      - name: Build APK (arm64 release)
+        run: |
+          mkdir -p app/assets/companion
+          bash tooling/build-apk.sh -f arm64 --no-companion --no-star
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-go-daoji-arm64
+          path: app/build/app/outputs/flutter-apk/*.apk
+          if-no-files-found: error
